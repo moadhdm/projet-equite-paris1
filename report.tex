@@ -1,0 +1,372 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{subcaption}
+\geometry{margin=2.5cm}
+\graphicspath{{../figures/}}
+
+\title{\vspace{-1.5em}Équité algorithmique : étude empirique sur trois jeux de données}
+\author{Moad Hadmen \and Naim Dahoumane \\[0.3em]
+  \small M2 TIDE, Université Paris 1 Panthéon-Sorbonne}
+\date{Mai 2026}
+
+\newcommand{\Udp}{\mathcal{U}_{\mathrm{DP}}}
+\newcommand{\Ueo}{\mathcal{U}_{\mathrm{EO}}}
+\newcommand{\one}{\mathbb{1}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Prob}{\mathbb{P}}
+
+\begin{document}
+\maketitle
+\vspace{-1.5em}
+
+\section{Introduction}
+
+Les algorithmes d'apprentissage statistique sont aujourd'hui utilisés pour des
+décisions à fort enjeu --- octroi de crédit, justice prédictive, recrutement.
+Lorsqu'ils sont entraînés sur des données reflétant des inégalités historiques,
+ils tendent à les reproduire, voire à les amplifier. En droit français,
+l'article 1\textsuperscript{er} de la loi 2008-496~\cite{loi2008496} interdit
+toute discrimination fondée sur un \emph{attribut sensible} (sexe, origine,
+âge), et le règlement européen sur l'IA~\cite{euaiact} impose désormais des
+exigences d'équité aux systèmes à haut risque.
+
+Ce rapport étudie empiriquement plusieurs méthodes garantissant l'équité de
+groupe, sur trois jeux de données classiques de la littérature
+\cite{barocas2019fairness}. Nous comparons la \emph{Demographic Parity} (DP) et
+l'\emph{Equal Opportunity} (EO) en classification, et deux méthodes de
+post-traitement pour la régression sous DP (discrétisation et transport
+optimal). L'objectif est double : mesurer le compromis performance/équité, et
+vérifier empiriquement le résultat d'impossibilité entre DP et EO. Le code
+(modules \texttt{src/} et notebooks \texttt{00}--\texttt{09}) est fourni en
+annexe ; chaque méthode renvoie aux formules du cours.
+
+\section{Cadre théorique et jeux de données}
+
+\paragraph{Formalisme.} On observe $(X,S,Y)$ avec $X\in\mathbb{R}^d$ les
+\emph{features}, $S\in\{-1,+1\}$ l'\emph{attribut sensible} et $Y$ la cible
+(binaire en classification, réelle en régression). On note
+$\pi_s=\Prob(S=s)$ et $\eta(x,s)=\Prob(Y=1\,|\,X=x,S=s)$ (resp.
+$\E[Y|X=x,S=s]$ en régression).
+
+\paragraph{Définitions d'équité.} Pour un prédicteur $f$ :
+la \emph{Demographic Parity} demande $\Prob(f(Z)=1|S=s)=\Prob(f(Z)=1)$, et
+l'\emph{Equal Opportunity} demande l'égalité des taux de vrais positifs
+$\Prob(f(Z)=1|S=s,Y=1)=\Prob(f(Z)=1|Y=1)$. On les mesure par
+\[
+  \Udp(f)=\Big|\textstyle\sum_{s} s\,\Prob(f=1|S=s)\Big|,\qquad
+  \Ueo(f)=\big|\,\mathrm{TPR}_{+1}-\mathrm{TPR}_{-1}\,\big|,
+\]
+et en régression $\Udp(f)=\sup_t|\Prob(f\le t|S{=}1)-\Prob(f\le t|S{=}{-}1)|$
+(distance de Kolmogorov--Smirnov, KS).
+
+\paragraph{Résultat d'impossibilité.} Si $f$ satisfait simultanément DP et
+Equalized Odds, alors soit $Y\perp S$, soit $f(Z)\perp Y$ (slide~22). En
+pratique, sur des données réelles où $Y$ et $S$ sont corrélés, il faut
+\emph{choisir} le critère d'équité.
+
+\paragraph{Pourquoi l'« unawareness » ne suffit pas.} Retirer $S$ des
+\emph{features} n'élimine pas la discrimination : $X$ reste corrélé à $S$
+(discrimination indirecte). Nous le vérifions au \S\ref{sec:bias}.
+
+\paragraph{Jeux de données.} Le tableau~\ref{tab:datasets} résume les trois
+jeux de données et justifie le choix de $S$.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+Dataset & Tâche & $S$ & Justification de $S$ \\
+\midrule
+Adult~\cite{uci_adult} & classification & sexe &
+  protégé (loi 2008-496) ; écart de revenu historique \\
+COMPAS~\cite{angwin2016machine} & classification & race &
+  cas canonique de justice prédictive (ProPublica 2016) \\
+Communities~\cite{uci_communities} & régression & \% pop. noire &
+  « redlining moderne » ; forte corrélation socio-spatiale \\
+\bottomrule
+\end{tabular}
+\caption{Jeux de données et attribut sensible. $S$ est encodé dans
+$\{-1,+1\}$ ; pour Communities, \texttt{racepctblack} est binarisé au seuil de
+sa médiane (groupes équilibrés).}
+\label{tab:datasets}
+\end{table}
+
+\section{Méthodologie}
+
+Toutes les méthodes étudiées sont du \emph{post-traitement plug-in} : on estime
+d'abord $\hat\eta$, puis on corrige les prédictions. La théorie impose un
+découpage en échantillons disjoints --- \emph{labellisé} (pour $\hat\eta$),
+\emph{non-labellisé} (pour $\hat\pi_s$ et les multiplicateurs), \emph{test}
+(pour l'évaluation) --- afin d'éviter tout biais de réutilisation. $\hat\eta$
+est calibré (régression logistique en classification, gradient boosting en
+régression), et l'on ajoute un bruit de continuité
+$\bar\eta=\hat\eta+\zeta$, $\zeta\sim\mathcal{U}_{[0,u]}$, $u=10^{-3}$.
+
+\paragraph{Classification sous DP (slides 29--34).} Le classifieur optimal
+s'écrit $f^*(x,s)=\one\{\eta(x,s)\ge \tfrac12+\tfrac{s\lambda^*}{2\pi_s}\}$, où
+$\lambda^*$ minimise l'objectif convexe 1D
+$\sum_s\E_{X|S=s}[\max(\pi_s(2\eta-1)-s\lambda,0)]$. On estime $\hat\lambda$ sur
+le non-labellisé par \texttt{minimize\_scalar}, puis on applique le seuil
+corrigé par groupe (module \texttt{plugin\_classifier.py}).
+
+\paragraph{Régression sous DP --- discrétisation (slides 42--44).} On
+discrétise la cible (normalisée dans $[-1,1]$) sur une grille
+$G_L=\{l/L\}_{l=-L}^{L}$ avec $L=\lfloor N_{\text{unlab}}^{1/4}\rfloor$, et l'on
+choisit pour chaque individu le niveau minimisant
+$\hat\pi_s(\hat\eta-l/L)^2-s\hat\lambda_l$. Le vecteur
+$\hat\lambda\in\mathbb{R}^{2L+1}$ est estimé en maximisant la fonction duale
+concave correspondante (module \texttt{discretization\_regressor.py}).
+
+\paragraph{Régression sous DP --- transport optimal (slides 45--47).} D'après
+Chzhen et al.~\cite{chzhen2020fair}, le régresseur optimal sous DP est
+$f^*(x,s)=\pi_s\eta(x,s)+(1-\pi_s)\,t^*(x,s)$ avec
+$t^*(x,s)=F^{-1}_{\eta|s'}(F_{\eta|s}(\eta(x,s)))$, $s'\neq s$ : on pousse
+chaque distribution conditionnelle vers le barycentre de Wasserstein des deux
+groupes. CDF et quantiles empiriques sont estimés sur \emph{deux} parts
+non-labellisées disjointes (module \texttt{ot\_regressor.py}).
+
+\paragraph{Classification sous EO.} On utilise le \texttt{ThresholdOptimizer}
+de \textsf{fairlearn}~\cite{fairlearn} avec la contrainte
+\texttt{true\_positive\_rate\_parity}, qui égalise les TPR entre groupes.
+
+\section{Résultats expérimentaux}
+
+\subsection{Mise en évidence du biais}
+\label{sec:bias}
+
+Les trois jeux de données présentent un fort biais brut : $\Prob(Y=1|S{=}{+}1)
+\approx 0{,}31$ contre $0{,}11$ pour Adult, des taux de récidive observés
+disjoints pour COMPAS, et $\E[Y|S{=}{+}1]\approx0{,}35$ contre $0{,}13$ pour
+Communities. Surtout, plusieurs \emph{features} sont fortement corrélées à $S$
+(figure~\ref{fig:corr}).
+
+Le tableau~\ref{tab:unaware} démontre empiriquement que la
+\emph{fairness through unawareness} est insuffisante : en entraînant la même
+baseline avec puis sans $S$ dans les \emph{features}, la performance comme
+l'unfairness $\Udp$ restent quasi identiques. Retirer $S$ ne supprime donc pas
+la discrimination --- celle-ci transite par $X$, qui encode $S$. Cela justifie
+le recours à des méthodes de correction explicites.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}l cc cc@{}}
+\toprule
+ & \multicolumn{2}{c}{Performance} & \multicolumn{2}{c}{$\Udp$} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Dataset & aware & unaware & aware & unaware \\
+\midrule
+Adult (acc.)        & 0,844 & 0,842 & 0,181 & 0,173 \\
+COMPAS (acc.)       & 0,670 & 0,667 & 0,262 & 0,232 \\
+Communities (MSE)   & 0,019 & 0,019 & 0,523 & 0,502 \\
+\bottomrule
+\end{tabular}
+\caption{« Awareness » ($S$ inclus dans $X$) vs.\ « unawareness » ($S$ retiré).
+Retirer $S$ ne réduit quasiment pas $\Udp$ : la discrimination est indirecte.}
+\label{tab:unaware}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}{0.32\textwidth}
+  \includegraphics[width=\textwidth]{adult_correlation_S.pdf}
+  \caption{Adult}
+\end{subfigure}\hfill
+\begin{subfigure}{0.32\textwidth}
+  \includegraphics[width=\textwidth]{compas_correlation_S.pdf}
+  \caption{COMPAS}
+\end{subfigure}\hfill
+\begin{subfigure}{0.32\textwidth}
+  \includegraphics[width=\textwidth]{communities_correlation_S.pdf}
+  \caption{Communities}
+\end{subfigure}
+\caption{\emph{Features} les plus corrélées à l'attribut sensible $S$.
+Retirer $S$ ne suffit pas : $X$ porte l'information de $S$.}
+\label{fig:corr}
+\end{figure}
+
+\subsection{Classification sous DP}
+
+Le tableau~\ref{tab:master} consolide les résultats. Sur Adult, le
+post-traitement plug-in fait chuter $\Udp$ de $0{,}17$ à $0{,}02$ pour un coût
+en accuracy limité ($0{,}84\to0{,}82$) ; sur COMPAS, $\Udp$ passe de $0{,}23$
+à $0{,}02$ quasiment sans perte. La frontière de Pareto
+(figure~\ref{fig:pareto}, gauche), obtenue en faisant varier $\lambda$, montre
+que le $\hat\lambda$ sélectionné par le plug-in se situe près du coude : un bon
+compromis.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}lll cc ccc@{}}
+\toprule
+Dataset & Tâche & Méthode & Acc. & MSE & $\Udp$ & $\Ueo$ & $\mathcal{U}_{\mathrm{EOdds}}$ \\
+\midrule
+Adult & classif. & baseline            & 0,842 & -- & 0,173 & 0,080 & 0,082 \\
+Adult & classif. & DP-fair (plug-in)   & 0,824 & -- & \textbf{0,023} & 0,362 & 0,362 \\
+Adult & classif. & EO-fair (fairlearn) & 0,841 & -- & 0,134 & \textbf{0,007} & 0,056 \\
+\midrule
+COMPAS & classif. & baseline            & 0,667 & -- & 0,232 & 0,258 & 0,258 \\
+COMPAS & classif. & DP-fair (plug-in)   & 0,664 & -- & \textbf{0,018} & \textbf{0,000} & 0,104 \\
+COMPAS & classif. & EO-fair (fairlearn) & 0,668 & -- & 0,020 & 0,011 & 0,103 \\
+\midrule
+Commun. & régr. & baseline              & -- & 0,018 & 0,536 & -- & -- \\
+Commun. & régr. & DP-discrétisation     & -- & 0,032 & \textbf{0,069} & -- & -- \\
+Commun. & régr. & DP-transport optimal  & -- & 0,035 & 0,095 & -- & -- \\
+\bottomrule
+\end{tabular}
+\caption{Récapitulatif consolidé (métriques mesurées sur le test,
+\texttt{random\_state}$=42$). En gras : meilleure valeur d'équité par bloc.}
+\label{tab:master}
+\end{table}
+
+\subsection{Régression sous DP}
+
+Les deux méthodes réduisent fortement $\Udp$ (KS) : de $0{,}54$ à $0{,}07$
+(discrétisation) et $0{,}10$ (transport optimal), au prix d'une hausse modérée
+de la MSE. La figure~\ref{fig:ot} reproduit le slide~46 : après transport
+optimal, les distributions de prédictions des deux groupes se superposent
+presque parfaitement, tout en restant continues (contrairement à la
+discrétisation). Pour la discrétisation, l'analyse de sensibilité à la finesse
+de la grille confirme le compromis théorique (slides 42-44) : un $L$ trop petit
+dégrade la MSE par biais de discrétisation, un $L$ trop grand dégrade
+légèrement l'équité ; le choix $L=\lfloor N_{\text{unlab}}^{1/4}\rfloor$ se
+situe dans une zone raisonnable. La comparaison des frontières de Pareto
+(figure~\ref{fig:pareto}, droite) permet de visualiser quelle méthode domine
+selon le niveau d'équité visé.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.78\textwidth]{communities_ot_pred_distribution.pdf}
+\caption{Communities --- distributions de prédictions $f(X,S)\,|\,S=s$ avant
+(gauche) et après (droite) transport optimal. La superposition des densités
+illustre géométriquement la Demographic Parity.}
+\label{fig:ot}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{synthesis_pareto.pdf}
+\caption{Frontières de Pareto consolidées. Gauche : classification sous DP
+(le point marque $\hat\lambda$). Droite : régression, transport optimal
+vs.\ discrétisation.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{DP vs.\ EO : vérification du résultat d'impossibilité}
+
+La figure~\ref{fig:impossibility} confronte $\Udp$ et $\Ueo$ des trois
+classifieurs. Le constat est net, surtout sur Adult : la méthode DP-fair
+annule $\Udp$ mais fait \emph{monter} $\Ueo$ de $0{,}08$ à $0{,}36$ ; la
+méthode EO-fair annule $\Ueo$ mais laisse $\Udp=0{,}13$. Aucune méthode
+n'annule les deux simultanément --- c'est exactement le résultat
+d'impossibilité du slide~22. Sur COMPAS, l'effet est atténué car les taux de
+base des deux groupes sont plus proches, mais la tension subsiste sur
+$\mathcal{U}_{\mathrm{EOdds}}$.
+
+Le tableau~\ref{tab:tprfpr} détaille les taux de vrais et de faux positifs par
+groupe. Il éclaire la critique de ProPublica sur COMPAS : la baseline produit
+un écart de FPR marqué ($0{,}33$ vs.\ $0{,}19$), c'est-à-dire davantage de faux
+« haut risque » pour le groupe $S{=}{+}1$. L'EO-fair égalise les TPR par
+construction mais \emph{pas} les FPR ; seul l'Equalized Odds complet
+contraindrait les deux, au prix d'une perte de performance supplémentaire.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}ll cc cc@{}}
+\toprule
+ & & \multicolumn{2}{c}{TPR} & \multicolumn{2}{c}{FPR} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Dataset & Méthode & $S{=}{+}1$ & $S{=}{-}1$ & $S{=}{+}1$ & $S{=}{-}1$ \\
+\midrule
+Adult  & baseline            & 0,598 & 0,518 & 0,105 & 0,022 \\
+Adult  & DP-fair (plug-in)   & 0,443 & 0,805 & 0,049 & 0,106 \\
+Adult  & EO-fair (fairlearn) & 0,554 & 0,561 & 0,086 & 0,031 \\
+\midrule
+COMPAS & baseline            & 0,678 & 0,421 & 0,332 & 0,188 \\
+COMPAS & DP-fair (plug-in)   & 0,565 & 0,565 & 0,201 & 0,305 \\
+COMPAS & EO-fair (fairlearn) & 0,582 & 0,593 & 0,211 & 0,314 \\
+\bottomrule
+\end{tabular}
+\caption{Taux de vrais positifs (TPR) et de faux positifs (FPR) par groupe
+sensible. L'EO-fair rapproche les TPR ; les FPR restent disparates.}
+\label{tab:tprfpr}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth]{synthesis_impossibility.pdf}
+\caption{Résultat d'impossibilité : $\Udp$ et $\Ueo$ ne peuvent être annulés
+ensemble. DP-fair sacrifie $\Ueo$, EO-fair sacrifie $\Udp$.}
+\label{fig:impossibility}
+\end{figure}
+
+\section{Discussion et conclusion}
+
+Nos expériences confirment trois enseignements du cours. D'abord, la
+\emph{fairness through unawareness} est insuffisante : la corrélation
+$X\leftrightarrow S$ suffit à reconstituer la discrimination. Ensuite, le
+post-traitement plug-in réduit efficacement l'unfairness pour un coût en
+performance modéré, avec des garanties théoriques et un $\hat\lambda$
+bien placé sur la frontière de Pareto. Enfin, le résultat d'impossibilité
+n'est pas qu'un théorème : il se manifeste nettement sur Adult, où imposer la
+DP dégrade l'EO. Le choix du critère relève donc d'une décision contextuelle
+--- juridique et éthique --- et non purement technique : la DP est pertinente
+quand on vise une parité de traitement, l'EO quand le coût des faux négatifs
+diffère selon les groupes.
+
+\paragraph{Limites.} Les jeux de données sont historiques et leurs labels sont
+eux-mêmes biaisés (notamment $Y$ pour COMPAS, produit du sur-\emph{policing}) ;
+la binarisation de $S$ simplifie une réalité continue ou multi-groupes ; et les
+garanties théoriques supposent une bonne calibration de $\hat\eta$.
+
+\paragraph{Ouvertures.} L'extension naturelle est le cadre multi-groupes
+($|\mathcal{S}|>2$) via les barycentres de Wasserstein, l'étude de l'Equalized
+Odds complet, et l'analyse de la stabilité des estimateurs en fonction de la
+taille du non-labellisé.
+
+\bibliographystyle{plain}
+\bibliography{biblio}
+
+\clearpage
+\appendix
+\section{Annexe : architecture du dépôt et reproductibilité}
+Le code est organisé en modules réutilisables (\texttt{src/}) et en dix
+notebooks numérotés (\texttt{00}--\texttt{09}) à exécuter dans l'ordre. Les
+graines aléatoires sont fixées (\texttt{random\_state}$=42$) et toutes les
+figures sont générées en PDF vectoriel dans \texttt{figures/}.
+
+{\small
+\begin{verbatim}
+projet-equite/
+|-- README.md  requirements.txt
+|-- data/
+|   |-- raw/                           datasets telecharges
+|   +-- processed/                     versions nettoyees (.parquet)
+|-- src/
+|   |-- data_loaders.py                chargement + nettoyage des 3 datasets
+|   |-- fairness_metrics.py            U_DP, U_EO, U_EOdds, distance KS
+|   |-- plugin_classifier.py           post-processing DP classification
+|   |-- discretization_regressor.py    regression DP par discretisation
+|   |-- ot_regressor.py                regression DP par transport optimal
+|   |-- utils.py                       splits, randomisation, baselines
+|   +-- plots.py                       figures standardisees
+|-- notebooks/
+|   |-- 00_setup_download_data.ipynb
+|   |-- 01_03_exploration_*.ipynb      analyses exploratoires (3 datasets)
+|   |-- 04_05_classification_DP_*.ipynb
+|   |-- 06_classification_EO_fairlearn.ipynb
+|   |-- 07_regression_DP_discretization.ipynb
+|   |-- 08_regression_DP_optimal_transport.ipynb
+|   +-- 09_synthesis_DP_vs_EO.ipynb
+|-- figures/                           figures (.pdf) + tableau maitre
++-- report/                            report.tex, biblio.bib, report.pdf
+\end{verbatim}
+}
+
+\end{document}

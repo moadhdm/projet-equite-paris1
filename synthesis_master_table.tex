@@ -1,0 +1,19 @@
+\begin{table}
+\caption{Recapitulatif consolide des resultats.}
+\label{tab:synthese}
+\begin{tabular}{lllrrrrr}
+\toprule
+dataset & tache & methode & perf (acc) & perf (MSE) & U_DP & U_EO & U_EOdds \\
+\midrule
+adult & classification & baseline & 0.842300 & -- & 0.172800 & 0.079700 & 0.082300 \\
+adult & classification & DP-fair & 0.823500 & -- & 0.022800 & 0.361900 & 0.361900 \\
+adult & classification & EO-fair & 0.840900 & -- & 0.133800 & 0.007300 & 0.055500 \\
+compas & classification & baseline & 0.666700 & -- & 0.232000 & 0.257600 & 0.257600 \\
+compas & classification & DP-fair & 0.663600 & -- & 0.017600 & 0.000300 & 0.104100 \\
+compas & classification & EO-fair & 0.668200 & -- & 0.020300 & 0.011100 & 0.102600 \\
+communities & regression & baseline & -- & 0.018400 & 0.535900 & -- & -- \\
+communities & regression & DP-discretisation & -- & 0.032400 & 0.069400 & -- & -- \\
+communities & regression & DP-transport optimal & -- & 0.035400 & 0.095000 & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
